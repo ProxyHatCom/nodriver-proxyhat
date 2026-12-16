@@ -88,8 +88,8 @@ class TestCredentialResolution:
     def test_api_key_picks_active_sub_user(self, monkeypatch):
         users = [
             sub_user(uuid="s", proxy_username="susp", suspended_at="2026-01-01"),
-            sub_user(uuid="g", proxy_username="good", traffic_limit=100, used_traffic=100),
-            sub_user(uuid="ok", proxy_username="ok", traffic_limit=100, used_traffic=1),
+            sub_user(uuid="g", proxy_username="good", is_traffic_limited=True, traffic_limit=100, used_traffic=100),
+            sub_user(uuid="ok", proxy_username="ok", is_traffic_limited=True, traffic_limit=100, used_traffic=1),
         ]
         fake_client = SimpleNamespace(sub_users=SimpleNamespace(list=lambda: users))
         monkeypatch.setattr("nodriver_proxyhat._resolve.ProxyHat", lambda **kw: fake_client)
@@ -102,7 +102,7 @@ class TestCredentialResolution:
         assert resolve_credentials(api_key="ph_key", sub_user="prod") == ("b", "pw")
 
     def test_api_key_no_usable_sub_user(self, monkeypatch):
-        users = [sub_user(traffic_limit=100, used_traffic=100)]
+        users = [sub_user(is_traffic_limited=True, traffic_limit=100, used_traffic=100)]
         fake_client = SimpleNamespace(sub_users=SimpleNamespace(list=lambda: users))
         monkeypatch.setattr("nodriver_proxyhat._resolve.ProxyHat", lambda **kw: fake_client)
         with pytest.raises(ProxyHatConfigError):

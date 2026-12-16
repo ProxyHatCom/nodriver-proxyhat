@@ -15,7 +15,7 @@ Route [nodriver](https://github.com/ultrafunkamsterdam/nodriver) — the success
 
 Chrome's `--proxy-server` flag **can't carry a username and password**, so pointing an undetected browser at a credentialed residential gateway normally means a manual CDP dance. And running a real browser from a datacenter IP gets flagged, CAPTCHA-walled, and blocked anyway — exactly what you're using nodriver to avoid.
 
-`nodriver-proxyhat` fixes both. It plugs ProxyHat's residential IPs (50M+ across 148+ countries) into nodriver and handles gateway auth the CDP way nodriver is built for: it enables the **Fetch** domain and answers the proxy's `Fetch.authRequired` challenge with your credentials. One pinned residential IP per session by default, so cookies and fingerprint stay consistent while your script works.
+`nodriver-proxyhat` fixes both. It plugs ProxyHat's residential IPs (50M+ across 195+ countries) into nodriver and handles gateway auth the CDP way nodriver is built for: it enables the **Fetch** domain and answers the proxy's `Fetch.authRequired` challenge with your credentials. One pinned residential IP per session by default, so cookies and fingerprint stay consistent while your script works.
 
 ## Install
 
@@ -62,7 +62,7 @@ Pass them explicitly or via environment variables — options win over env:
 await proxyhat_browser(
     country="us",      # ISO code or "any" (default)
     region="california",
-    city="new_york",
+    city="los_angeles",
     filter="high",     # AI IP-quality tier
     sticky="30m",      # session lifetime (default); sticky=False rotates every request
     headless=True,     # any extra kwarg is forwarded to nodriver.start
@@ -119,6 +119,14 @@ uc.loop().run_until_complete(main())
 ```
 
 `proxyhat_browser_args()` returns `["--proxy-server=gate.proxyhat.com:8080"]`; `proxyhat_auth()` returns the `(username, password)` for a `Fetch.authRequired` handler.
+
+## Parallel use
+
+A sticky `sid` pins one exit IP, and one `sid` saturates at roughly 4-5 parallel tunnels — past that the gateway starts refusing connections. Each `proxyhat_browser(...)` / `proxyhat_auth(...)` call mints its own `sid`, so start one browser (with its own proxy) per worker rather than pointing many parallel tabs/browsers at one proxy. For high-volume scraping pass `sticky=False` to rotate.
+
+## Docs
+
+Full gateway reference (username grammar, ports, sticky vs rotating, city needs region): <https://docs.proxyhat.com/connecting>. Agent-oriented notes: [AGENTS.md](AGENTS.md).
 
 ## License
 

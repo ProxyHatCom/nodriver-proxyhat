@@ -29,7 +29,7 @@ from proxyhat import (
 )
 
 from nodriver_proxyhat._auth import enable_proxy_auth
-from nodriver_proxyhat._resolve import resolve_credentials
+from nodriver_proxyhat._resolve import require_region_for_city, resolve_credentials
 
 if TYPE_CHECKING:
     from nodriver import Browser
@@ -96,6 +96,7 @@ def proxyhat_auth(
     )
     # Build the targeting username once so a sticky session mints a single sid
     # shared by every request the browser makes.
+    require_region_for_city(region, city)
     gateway_username = build_proxy_username(
         user,
         country=country,
