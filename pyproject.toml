@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nodriver-proxyhat"
-version = "0.1.2"
+version = "0.2.0"
 description = "ProxyHat residential proxies for nodriver (undetected Chrome) — CDP proxy auth, sticky sessions, geo-targeting, rotation."
 readme = "README.md"
 license = "MIT"
@@ -32,7 +32,7 @@ classifiers = [
     "Topic :: Internet :: WWW/HTTP",
     "Topic :: Internet :: Proxy Servers",
 ]
-dependencies = ["proxyhat>=0.2.0"]
+dependencies = ["proxyhat>=0.3.0,<0.4"]
 
 [project.urls]
 Homepage = "https://proxyhat.com"
@@ -42,7 +42,7 @@ Repository = "https://github.com/ProxyHatCom/nodriver-proxyhat"
 [project.optional-dependencies]
 # nodriver is a peer/optional dependency: install it yourself to launch a real
 # browser. proxyhat_browser_args() and proxyhat_auth() work without it.
-nodriver = ["nodriver>=0.32"]
+nodriver = ["nodriver>=0.32,<1.0"]
 dev = ["pytest>=7.0", "ruff>=0.4"]
 
 [tool.hatch.build.targets.wheel]
