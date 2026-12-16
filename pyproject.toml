@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "nodriver-proxyhat"
-version = "0.1.3"
+version = "0.2.0"
 description = "ProxyHat residential proxies for nodriver (undetected Chrome) — CDP proxy auth, sticky sessions, geo-targeting, rotation."
 readme = "README.md"
 license = "MIT"

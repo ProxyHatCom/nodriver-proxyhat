@@ -3,7 +3,7 @@
 Helpers launching nodriver (undetected Chrome) with an authenticated ProxyHat proxy.
 
 - Package: `nodriver-proxyhat` (import `nodriver_proxyhat`), Python, source in `src/nodriver_proxyhat/`.
-- Gateway: `gate.proxyhat.com` - HTTP proxy on port 8080, SOCKS5 on 1080 (use `socks5h`, DNS resolved at the gateway).
+- Gateway: `gate.proxyhat.com` - HTTP proxy on port 8080, SOCKS5 on 1080 (use socks5h:// where the client supports it (Chromium/Playwright/Puppeteer don't — use http://)).
 - Session default: sticky 30m per browser.
 
 ## Config
