@@ -15,7 +15,7 @@ Route [nodriver](https://github.com/ultrafunkamsterdam/nodriver) — the success
 
 Chrome's `--proxy-server` flag **can't carry a username and password**, so pointing an undetected browser at a credentialed residential gateway normally means a manual CDP dance. And running a real browser from a datacenter IP gets flagged, CAPTCHA-walled, and blocked anyway — exactly what you're using nodriver to avoid.
 
-`nodriver-proxyhat` fixes both. It plugs ProxyHat's residential IPs (50M+ across 195+ countries) into nodriver and handles gateway auth the CDP way nodriver is built for: it enables the **Fetch** domain and answers the proxy's `Fetch.authRequired` challenge with your credentials. One pinned residential IP per session by default, so cookies and fingerprint stay consistent while your script works.
+`nodriver-proxyhat` fixes both. It plugs ProxyHat's residential IPs (50M+ across 150+ countries) into nodriver and handles gateway auth the CDP way nodriver is built for: it enables the **Fetch** domain and answers the proxy's `Fetch.authRequired` challenge with your credentials. One pinned residential IP per session by default, so cookies and fingerprint stay consistent while your script works.
 
 ## Install
 
