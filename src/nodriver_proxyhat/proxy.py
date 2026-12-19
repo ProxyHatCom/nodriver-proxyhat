@@ -142,8 +142,9 @@ async def proxyhat_browser(
     Resolves credentials, starts a local forwarder on 127.0.0.1 that carries the
     ProxyHat targeting username + sub-user password to the gateway, and calls
     ``nodriver.start(browser_args=[...], **start_kwargs)`` with ``--proxy-server``
-    pointing at it. Chrome itself gets no password, so Google and YouTube do not
-    hang (microsoft/playwright#40194). ``browser.stop()`` also stops the forwarder.
+    pointing at it (with ``config=``, the flag goes on a copy of that config).
+    Chrome itself gets no password, so Google and YouTube do not hang
+    (microsoft/playwright#40194). ``browser.stop()`` also stops the forwarder.
     Returns the started ``Browser`` — navigate with ``await browser.get(url)``.
 
     The forwarder has no password: any local process can use it while the browser
@@ -260,7 +261,10 @@ def _release_on_stop(browser: Any, local: str) -> None:
         return
 
     async def release_when_chrome_exits() -> None:
-        await process.wait()
+        try:
+            await process.wait()
+        except Exception:  # cannot tell if Chrome exited; stop() releases it
+            return
         release_once()
 
     watcher = asyncio.ensure_future(release_when_chrome_exits())

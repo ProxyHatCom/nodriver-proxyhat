@@ -13,6 +13,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - The forwarder has no password: any local process can use it while the browser runs.
 - Attaching to a running Chrome (`host=` and `port=`) keeps CDP auth: nodriver does not launch that Chrome, so a forwarder flag would never reach it.
 - With `config=` (a `nodriver.Config`, which makes nodriver ignore `browser_args`) the proxy flag is now put on a copy of the config, replacing any `--proxy-server` on it. In 0.2 the flag was silently dropped there and Chrome went out without the proxy.
+- The `nodriver.Config` you pass is no longer changed. In 0.2 nodriver wrote the started Chrome's host/port into it, so passing the same config again silently attached to the first Chrome; now each call starts its own. Pass a fresh `Config` per browser.
 
 ## [0.2.0] - 2026-12-16
 
