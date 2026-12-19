@@ -2,6 +2,16 @@
 
 All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/).
 
+## [0.3.0] - 2026-12-19
+
+### Fixed
+- Google and YouTube no longer hang. With CDP proxy auth (`Fetch.authRequired`), Chrome's restarted request after their HTTP/2 `ACCEPT_CH` frame never completes (microsoft/playwright#40194). `proxyhat_browser()` now starts a local forwarder on 127.0.0.1 (`proxyhat.forwarder`) that adds the gateway login, and launches Chrome with `--proxy-server=http://127.0.0.1:<port>`. `browser.stop()` stops it too. Measured through the gateway with nodriver 0.50.99: Google about 2.5 s and YouTube about 15 s through the forwarder; with CDP auth both timed out.
+
+### Changed
+- Requires `proxyhat>=0.5,<0.6` (the forwarder).
+- **Breaking for a Chrome on another host or in another container:** it can't reach 127.0.0.1. Set `PROXYHAT_LOCAL_FORWARDER=0` to keep the 0.2 behaviour (gateway flag + CDP auth).
+- The forwarder has no password: any local process can use it while the browser runs.
+
 ## [0.2.0] - 2026-12-16
 
 - Requires `proxyhat>=0.3.0,<0.4`. The SDK now returns `socks5h://` for SOCKS5, so hostnames resolve at the gateway; auto-pick also skips `provisioning` sub-users.
