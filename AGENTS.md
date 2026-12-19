@@ -16,6 +16,7 @@ Username grammar: `<user>-country-<cc>[-region-<r>][-city-<c>][-sid-<hex>-ttl-<d
 - One sticky `sid` per worker/parallel client: a single sid saturates at about 4-5 parallel tunnels. Use rotating mode (no sid) for bulk work.
 - Sub-user auto-pick uses only `lifecycle_status == "active"`; `traffic_limit == 0` on a limited sub-user means no traffic, not unlimited.
 - Never print or commit API keys or proxy passwords.
+- Never answer the proxy 407 from the browser (CDP `Fetch.authRequired`, `enable_proxy_auth`) by default: Chrome then hangs on Google/YouTube (playwright#40194). `proxyhat_browser` uses a local forwarder (`proxyhat.forwarder`); `PROXYHAT_LOCAL_FORWARDER=0` brings CDP auth back for a remote Chrome; attaching (`host`+`port`) always uses CDP auth. nodriver ignores `browser_args` when given `config=`: the flag goes on a copy of the config.
 
 ## Develop
 ```bash

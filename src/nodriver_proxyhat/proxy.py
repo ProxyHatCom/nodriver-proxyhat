@@ -12,14 +12,27 @@ Three entry points:
 - ``proxyhat_browser_args()`` — the ``--proxy-server`` launch flag for the gateway.
 - ``proxyhat_auth()`` — the ``(username, password)`` for wiring the CDP auth
   handler yourself.
-- ``proxyhat_browser()`` — start Chrome with the flag applied *and* the CDP auth
-  handler already wired.
+- ``proxyhat_browser()`` — start Chrome routed through ProxyHat, ready to browse.
+
+``proxyhat_browser()`` does not use CDP auth by default. When the browser answers
+the proxy's 407 itself (CDP ``Fetch.authRequired``, like Playwright's proxy
+credentials), Chrome hangs on Google and YouTube: their HTTP/2 ``ACCEPT_CH`` frame
+restarts the request and the restarted request never completes
+(microsoft/playwright#40194). So it starts a local forwarder on 127.0.0.1
+(``proxyhat.forwarder``) that adds the gateway login, and points
+``--proxy-server`` at it. ``PROXYHAT_LOCAL_FORWARDER=0`` brings back the CDP auth
+path, for a Chrome that runs on another host. Attaching to a Chrome that is
+already running (``host=`` and ``port=``) always uses CDP auth: nodriver does not
+launch that Chrome, so it never sees a ``--proxy-server`` flag from here.
 
 This is the HTTP gateway (port 8080); CDP proxy auth applies to the HTTP proxy.
 """
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import threading
 from typing import TYPE_CHECKING, Any
 
 from proxyhat import (
@@ -27,6 +40,7 @@ from proxyhat import (
     PROXYHAT_PORT_HTTP,
     build_proxy_username,
 )
+from proxyhat.forwarder import acquire_local_proxy, local_forwarder_enabled, release_local_proxy
 
 from nodriver_proxyhat._auth import enable_proxy_auth
 from nodriver_proxyhat._resolve import require_region_for_city, resolve_credentials
@@ -52,7 +66,9 @@ def proxyhat_browser_args(**_targeting: Any) -> list[str]:
 
     Merge the result into your own ``nodriver.start(browser_args=[...])`` call and
     wire auth yourself with :func:`proxyhat_auth` + ``enable_proxy_auth`` — or just
-    use :func:`proxyhat_browser`, which does both.
+    use :func:`proxyhat_browser`. CDP auth hangs Google and YouTube (see the module
+    docstring); to avoid it when wiring Chrome yourself, start
+    ``proxyhat.forwarder.acquire_local_proxy(...)`` and pass its address instead.
     """
     return [f"--proxy-server={PROXYHAT_GATEWAY}:{PROXYHAT_PORT_HTTP}"]
 
@@ -121,13 +137,28 @@ async def proxyhat_browser(
     filter: str | None = None,
     **start_kwargs: Any,
 ) -> Browser:
-    """Start a nodriver Chrome routed through ProxyHat with gateway auth wired.
+    """Start a nodriver Chrome routed through ProxyHat.
 
-    Resolves credentials, calls ``nodriver.start(browser_args=[...], **start_kwargs)``
-    with the ``--proxy-server`` flag applied, then enables CDP ``Fetch`` on the
-    browser's main tab and registers a ``Fetch.authRequired`` handler that answers
-    with the ProxyHat targeting username + sub-user password. Returns the started
-    ``Browser`` — navigate with ``await browser.get(url)``.
+    Resolves credentials, starts a local forwarder on 127.0.0.1 that carries the
+    ProxyHat targeting username + sub-user password to the gateway, and calls
+    ``nodriver.start(browser_args=[...], **start_kwargs)`` with ``--proxy-server``
+    pointing at it (with ``config=``, the flag goes on a copy of that config).
+    Chrome itself gets no password, so Google and YouTube do not hang
+    (microsoft/playwright#40194). ``browser.stop()`` also stops the forwarder.
+    Returns the started ``Browser`` — navigate with ``await browser.get(url)``.
+
+    The forwarder has no password: any local process can use it while the browser
+    runs. With ``PROXYHAT_LOCAL_FORWARDER=0`` (for a Chrome on another host),
+    ``--proxy-server`` points at the gateway and a CDP ``Fetch.authRequired``
+    handler answers its 407 instead, as in 0.2. The same CDP handler is used when
+    you attach to a Chrome that is already running (both ``host`` and ``port``):
+    start that Chrome with ``--proxy-server=gate.proxyhat.com:8080`` yourself, and
+    expect the Google/YouTube hang there (see the README for wiring a forwarder to
+    your own Chrome).
+
+    With ``config=`` (a ``nodriver.Config``), which makes nodriver ignore
+    ``browser_args``, the proxy flag goes on a copy of your config and replaces any
+    ``--proxy-server`` already on it; put your own flags on the config.
 
     Any extra keyword arguments (``headless``, ``user_data_dir``, ``sandbox``, …)
     are forwarded to ``nodriver.start``; if you pass your own ``browser_args`` they
@@ -151,13 +182,92 @@ async def proxyhat_browser(
         filter=filter,
     )
 
-    caller_args = start_kwargs.pop("browser_args", None) or []
-    browser_args = proxyhat_browser_args() + list(caller_args)
+    caller_args = list(start_kwargs.pop("browser_args", None) or [])
 
     # Imported lazily: nodriver is an optional (peer) dependency, so importing
     # this module never forces a Chrome/nodriver install.
     import nodriver
 
-    browser = await nodriver.start(browser_args=browser_args, **start_kwargs)
-    await enable_proxy_auth(browser.main_tab, gateway_username, pw)
+    if not local_forwarder_enabled() or _attaches_to_running_chrome(start_kwargs):
+        launch = _start_kwargs(proxyhat_browser_args(), caller_args, start_kwargs)
+        browser = await nodriver.start(**launch)
+        await enable_proxy_auth(browser.main_tab, gateway_username, pw)
+        return browser
+
+    local = acquire_local_proxy(f"http://{PROXYHAT_GATEWAY}:{PROXYHAT_PORT_HTTP}", gateway_username, pw)
+    try:
+        browser = await nodriver.start(**_start_kwargs([f"--proxy-server={local}"], caller_args, start_kwargs))
+    except BaseException:
+        release_local_proxy(local)
+        raise
+    _release_on_stop(browser, local)
     return browser
+
+
+def _attaches_to_running_chrome(start_kwargs: dict[str, Any]) -> bool:
+    """nodriver attaches to a running Chrome instead of launching one when both host and port are set."""
+    source: Any = start_kwargs.get("config")
+    if source is None:
+        return start_kwargs.get("host") is not None and start_kwargs.get("port") is not None
+    return getattr(source, "host", None) is not None and getattr(source, "port", None) is not None
+
+
+def _start_kwargs(proxy_args: list[str], caller_args: list[str], start_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """``nodriver.start`` keyword arguments that launch Chrome with ``proxy_args``.
+
+    nodriver ignores ``browser_args`` when it gets a ``Config``, so then the proxy
+    flag goes on a copy of that config (the caller's object is left alone),
+    replacing any ``--proxy-server`` it already carries.
+    """
+    config = start_kwargs.get("config")
+    if config is None:
+        return {**start_kwargs, "browser_args": proxy_args + caller_args}
+    config = copy.copy(config)
+    config._browser_args = [arg for arg in getattr(config, "_browser_args", []) if not arg.startswith("--proxy-server")]
+    for arg in proxy_args:
+        config.add_argument(arg)
+    return {**start_kwargs, "config": config}
+
+
+def _release_on_stop(browser: Any, local: str) -> None:
+    """Release the forwarder exactly once: on ``browser.stop()`` or when Chrome exits.
+
+    nodriver's exit hook only stops browsers whose Chrome is still running, and a
+    common pattern is ``if not browser.stopped: browser.stop()``. So a Chrome that
+    crashed or was closed would keep its forwarder until the process ends: a
+    watcher on the Chrome process releases it as soon as Chrome exits.
+    """
+    stop = browser.stop
+    lock = threading.Lock()
+    released = False
+
+    def release_once() -> None:
+        nonlocal released
+        with lock:
+            first, released = not released, True
+        if first:
+            release_local_proxy(local)
+
+    def stop_and_release(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return stop(*args, **kwargs)
+        finally:
+            release_once()
+
+    browser.stop = stop_and_release
+
+    process = getattr(browser, "_process", None)
+    if process is None:
+        return
+
+    async def release_when_chrome_exits() -> None:
+        try:
+            await process.wait()
+        except Exception:  # cannot tell if Chrome exited; stop() releases it
+            return
+        release_once()
+
+    watcher = asyncio.ensure_future(release_when_chrome_exits())
+    # The loop may finish while Chrome still runs; stop() releases it then.
+    watcher._log_destroy_pending = False
+    browser._proxyhat_exit_watcher = watcher  # keep a reference
