@@ -15,13 +15,38 @@ from nodriver_proxyhat import proxyhat_browser
 
 
 class _Browser:
-    def __init__(self, browser_args):
+    def __init__(self, browser_args, kwargs=None, process=None):
         self.browser_args = browser_args
+        self.kwargs = kwargs or {}
         self.stops = 0
         self.main_tab = None  # the forwarder path must not touch CDP
+        if process is not None:
+            self._process = process
 
     def stop(self):
         self.stops += 1
+
+
+class _Process:
+    """Stands in for nodriver's ``asyncio.subprocess.Process``."""
+
+    def __init__(self):
+        self.exited = asyncio.Event()
+
+    async def wait(self):
+        await self.exited.wait()
+        return 0
+
+
+class _Config:
+    """The parts of ``nodriver.Config`` the wrapper relies on."""
+
+    def __init__(self, host=None, port=None, args=()):
+        self.host, self.port = host, port
+        self._browser_args = list(args)
+
+    def add_argument(self, arg):
+        self._browser_args.append(arg)
 
 
 @pytest.fixture
@@ -29,8 +54,8 @@ def started(monkeypatch):
     """A fake ``nodriver`` whose ``start`` returns a new browser each call."""
     browsers = []
 
-    async def start(*, browser_args, **kwargs):
-        browsers.append(_Browser(browser_args))
+    async def start(*, browser_args=None, **kwargs):
+        browsers.append(_Browser(browser_args, kwargs))
         return browsers[-1]
 
     nodriver = ModuleType("nodriver")
@@ -177,3 +202,97 @@ def test_opt_out_keeps_the_gateway_flag_and_cdp_auth(monkeypatch):
     assert browsers[0].browser_args == ["--proxy-server=gate.proxyhat.com:8080"]
     assert calls == [("ph-1-country-any", "secret")]
     assert forwarder._shared == {}
+
+
+@pytest.fixture
+def cdp_auth(monkeypatch):
+    calls = []
+
+    async def enable(tab, username, password):
+        calls.append((username, password))
+
+    monkeypatch.setattr(proxy_mod, "enable_proxy_auth", enable)
+    return calls
+
+
+def test_attaching_to_a_running_chrome_uses_cdp_auth(started, cdp_auth):
+    # nodriver launches nothing when host and port are both set: a --proxy-server
+    # flag would go nowhere, so only the CDP auth handler can log that Chrome in.
+    asyncio.run(proxyhat_browser(username="ph-1", password="secret", sticky=False, host="127.0.0.1", port=9222))
+    assert cdp_auth == [("ph-1-country-any", "secret")]
+    assert forwarder._shared == {}
+
+
+def test_attaching_through_a_config_uses_cdp_auth(started, cdp_auth):
+    config = _Config(host="127.0.0.1", port=9222)
+    asyncio.run(proxyhat_browser(username="ph-1", password="secret", sticky=False, config=config))
+    assert cdp_auth == [("ph-1-country-any", "secret")]
+    assert forwarder._shared == {}
+
+
+def test_a_config_gets_the_forwarder_flag_on_a_copy(started):
+    # nodriver ignores browser_args when it gets a Config.
+    config = _Config(args=["--window-size=1920,1080", "--proxy-server=gate.proxyhat.com:8080"])
+    browser = asyncio.run(proxyhat_browser(username="ph-1", password="secret", config=config))
+    used = browser.kwargs["config"]
+    assert used is not config
+    assert config._browser_args == ["--window-size=1920,1080", "--proxy-server=gate.proxyhat.com:8080"]
+    flags = [arg for arg in used._browser_args if arg.startswith("--proxy-server=")]
+    assert len(flags) == 1 and flags[0].startswith("--proxy-server=http://127.0.0.1:")
+    assert "--window-size=1920,1080" in used._browser_args
+    assert browser.browser_args is None
+
+
+def test_a_config_gets_the_gateway_flag_when_opted_out(started, cdp_auth, monkeypatch):
+    monkeypatch.setenv("PROXYHAT_LOCAL_FORWARDER", "0")
+    config = _Config()
+    browser = asyncio.run(proxyhat_browser(username="ph-1", password="secret", sticky=False, config=config))
+    assert browser.kwargs["config"]._browser_args == ["--proxy-server=gate.proxyhat.com:8080"]
+    assert cdp_auth == [("ph-1-country-any", "secret")]
+
+
+def test_a_chrome_that_exits_by_itself_releases_the_forwarder(monkeypatch):
+    browsers = []
+
+    async def start(*, browser_args=None, **kwargs):
+        browsers.append(_Browser(browser_args, kwargs, process=_Process()))
+        return browsers[-1]
+
+    nodriver = ModuleType("nodriver")
+    nodriver.start = start
+    monkeypatch.setitem(sys.modules, "nodriver", nodriver)
+
+    async def scenario():
+        browser = await proxyhat_browser(username="ph-1", password="secret")
+        local = _local_of(browser)
+        assert _is_listening(local)
+        browser._process.exited.set()  # Chrome crashed; nobody calls stop()
+        for _ in range(100):
+            if forwarder._shared == {}:
+                break
+            await asyncio.sleep(0.01)
+        assert forwarder._shared == {}
+        assert not _is_listening(local)
+        browser.stop()  # a later stop() does not release it twice
+        assert browser.stops == 1
+
+    asyncio.run(scenario())
+
+
+def test_a_stop_that_raises_still_releases_the_forwarder(monkeypatch):
+    class _BrokenBrowser(_Browser):
+        def stop(self):
+            raise RuntimeError("terminate failed")
+
+    async def start(*, browser_args=None, **kwargs):
+        return _BrokenBrowser(browser_args, kwargs)
+
+    nodriver = ModuleType("nodriver")
+    nodriver.start = start
+    monkeypatch.setitem(sys.modules, "nodriver", nodriver)
+    browser = asyncio.run(proxyhat_browser(username="ph-1", password="secret"))
+    local = _local_of(browser)
+    with pytest.raises(RuntimeError, match="terminate failed"):
+        browser.stop()
+    assert forwarder._shared == {}
+    assert not _is_listening(local)

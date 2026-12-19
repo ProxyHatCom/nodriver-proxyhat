@@ -85,13 +85,13 @@ Set a custom lifetime with `sticky="2h"`.
 
 ## How authentication works
 
-A residential gateway needs a username (the ProxyHat targeting string) and a password, and Chrome's `--proxy-server` flag can't carry them. `proxyhat_browser` starts a local forwarder on `127.0.0.1` (`proxyhat.forwarder` from the official SDK) that holds the login and adds it to every tunnel it opens to `gate.proxyhat.com:8080`, and launches Chrome with `--proxy-server=http://127.0.0.1:<port>`. `browser.stop()` stops the forwarder too.
+A residential gateway needs a username (the ProxyHat targeting string) and a password, and Chrome's `--proxy-server` flag can't carry them. `proxyhat_browser` starts a local forwarder on `127.0.0.1` (`proxyhat.forwarder` from the official SDK) that holds the login and adds it to every tunnel it opens to `gate.proxyhat.com:8080`, and launches Chrome with `--proxy-server=http://127.0.0.1:<port>`. `browser.stop()` stops the forwarder too, and so does Chrome exiting on its own. With `config=` (a `nodriver.Config`) the flag goes on a copy of your config, since nodriver then ignores `browser_args`.
 
 Why not answer the proxy's 407 over CDP (`Fetch.authRequired`), as 0.2 did? When the browser itself answers the challenge, Chrome hangs on Google and YouTube: their HTTP/2 `ACCEPT_CH` frame restarts the request, and the restarted request never completes ([microsoft/playwright#40194](https://github.com/microsoft/playwright/issues/40194); the same happens with CDP auth in nodriver). Measured through the gateway with nodriver 0.50: Google loads in about 2.5 s and YouTube in about 15 s through the forwarder; with CDP auth both time out.
 
 - One forwarder per gateway login: rotating browsers with the same targeting share one, and each sticky browser gets its own.
 - The forwarder has no password: while the browser runs, any process on the machine can send traffic through it on your account. Don't run it on a shared host or a shared CI runner.
-- The forwarder runs inside your Python process. A Chrome on another host or in another container can't reach its `127.0.0.1`: set `PROXYHAT_LOCAL_FORWARDER=0` there, and `proxyhat_browser` points Chrome at the gateway and answers its 407 over CDP, as in 0.2 (Google and YouTube then hang).
+- The forwarder runs inside your Python process. A Chrome on another host or in another container can't reach its `127.0.0.1`: set `PROXYHAT_LOCAL_FORWARDER=0` there, and `proxyhat_browser` points Chrome at the gateway and answers its 407 over CDP, as in 0.2 (Google and YouTube then hang). Attaching to a Chrome that is already running (`host=` and `port=`) works the same way, whatever the variable says: start that Chrome with `--proxy-server=gate.proxyhat.com:8080`, or with a forwarder of your own (see [Wiring it yourself](#wiring-it-yourself)).
 
 The targeting username (e.g. `<user>-country-us-sid-<id>-ttl-30m`) is built by the official [`proxyhat`](https://pypi.org/project/proxyhat/) SDK, so a sticky session mints a single session id shared across the run.
 

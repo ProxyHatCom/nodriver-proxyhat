@@ -21,13 +21,17 @@ restarts the request and the restarted request never completes
 (microsoft/playwright#40194). So it starts a local forwarder on 127.0.0.1
 (``proxyhat.forwarder``) that adds the gateway login, and points
 ``--proxy-server`` at it. ``PROXYHAT_LOCAL_FORWARDER=0`` brings back the CDP auth
-path, for a Chrome that runs on another host.
+path, for a Chrome that runs on another host. Attaching to a Chrome that is
+already running (``host=`` and ``port=``) always uses CDP auth: nodriver does not
+launch that Chrome, so it never sees a ``--proxy-server`` flag from here.
 
 This is the HTTP gateway (port 8080); CDP proxy auth applies to the HTTP proxy.
 """
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import threading
 from typing import TYPE_CHECKING, Any
 
@@ -145,7 +149,15 @@ async def proxyhat_browser(
     The forwarder has no password: any local process can use it while the browser
     runs. With ``PROXYHAT_LOCAL_FORWARDER=0`` (for a Chrome on another host),
     ``--proxy-server`` points at the gateway and a CDP ``Fetch.authRequired``
-    handler answers its 407 instead, as in 0.2.
+    handler answers its 407 instead, as in 0.2. The same CDP handler is used when
+    you attach to a Chrome that is already running (both ``host`` and ``port``):
+    start that Chrome with ``--proxy-server=gate.proxyhat.com:8080`` yourself, and
+    expect the Google/YouTube hang there (see the README for wiring a forwarder to
+    your own Chrome).
+
+    With ``config=`` (a ``nodriver.Config``), which makes nodriver ignore
+    ``browser_args``, the proxy flag goes on a copy of your config and replaces any
+    ``--proxy-server`` already on it; put your own flags on the config.
 
     Any extra keyword arguments (``headless``, ``user_data_dir``, ``sandbox``, …)
     are forwarded to ``nodriver.start``; if you pass your own ``browser_args`` they
@@ -175,15 +187,15 @@ async def proxyhat_browser(
     # this module never forces a Chrome/nodriver install.
     import nodriver
 
-    if not local_forwarder_enabled():
-        browser_args = proxyhat_browser_args() + caller_args
-        browser = await nodriver.start(browser_args=browser_args, **start_kwargs)
+    if not local_forwarder_enabled() or _attaches_to_running_chrome(start_kwargs):
+        launch = _start_kwargs(proxyhat_browser_args(), caller_args, start_kwargs)
+        browser = await nodriver.start(**launch)
         await enable_proxy_auth(browser.main_tab, gateway_username, pw)
         return browser
 
     local = acquire_local_proxy(f"http://{PROXYHAT_GATEWAY}:{PROXYHAT_PORT_HTTP}", gateway_username, pw)
     try:
-        browser = await nodriver.start(browser_args=[f"--proxy-server={local}"] + caller_args, **start_kwargs)
+        browser = await nodriver.start(**_start_kwargs([f"--proxy-server={local}"], caller_args, start_kwargs))
     except BaseException:
         release_local_proxy(local)
         raise
@@ -191,24 +203,67 @@ async def proxyhat_browser(
     return browser
 
 
-def _release_on_stop(browser: Any, local: str) -> None:
-    """Make ``browser.stop()`` release the forwarder too, exactly once.
+def _attaches_to_running_chrome(start_kwargs: dict[str, Any]) -> bool:
+    """nodriver attaches to a running Chrome instead of launching one when both host and port are set."""
+    source: Any = start_kwargs.get("config")
+    if source is None:
+        return start_kwargs.get("host") is not None and start_kwargs.get("port") is not None
+    return getattr(source, "host", None) is not None and getattr(source, "port", None) is not None
 
-    nodriver's own exit hook calls ``stop()`` on every browser, so this also runs
-    at exit for a browser nobody stopped.
+
+def _start_kwargs(proxy_args: list[str], caller_args: list[str], start_kwargs: dict[str, Any]) -> dict[str, Any]:
+    """``nodriver.start`` keyword arguments that launch Chrome with ``proxy_args``.
+
+    nodriver ignores ``browser_args`` when it gets a ``Config``, so then the proxy
+    flag goes on a copy of that config (the caller's object is left alone),
+    replacing any ``--proxy-server`` it already carries.
+    """
+    config = start_kwargs.get("config")
+    if config is None:
+        return {**start_kwargs, "browser_args": proxy_args + caller_args}
+    config = copy.copy(config)
+    config._browser_args = [arg for arg in getattr(config, "_browser_args", []) if not arg.startswith("--proxy-server")]
+    for arg in proxy_args:
+        config.add_argument(arg)
+    return {**start_kwargs, "config": config}
+
+
+def _release_on_stop(browser: Any, local: str) -> None:
+    """Release the forwarder exactly once: on ``browser.stop()`` or when Chrome exits.
+
+    nodriver's exit hook only stops browsers whose Chrome is still running, and a
+    common pattern is ``if not browser.stopped: browser.stop()``. So a Chrome that
+    crashed or was closed would keep its forwarder until the process ends: a
+    watcher on the Chrome process releases it as soon as Chrome exits.
     """
     stop = browser.stop
     lock = threading.Lock()
     released = False
 
-    def stop_and_release(*args: Any, **kwargs: Any) -> Any:
+    def release_once() -> None:
         nonlocal released
+        with lock:
+            first, released = not released, True
+        if first:
+            release_local_proxy(local)
+
+    def stop_and_release(*args: Any, **kwargs: Any) -> Any:
         try:
             return stop(*args, **kwargs)
         finally:
-            with lock:
-                first, released = not released, True
-            if first:
-                release_local_proxy(local)
+            release_once()
 
     browser.stop = stop_and_release
+
+    process = getattr(browser, "_process", None)
+    if process is None:
+        return
+
+    async def release_when_chrome_exits() -> None:
+        await process.wait()
+        release_once()
+
+    watcher = asyncio.ensure_future(release_when_chrome_exits())
+    # The loop may finish while Chrome still runs; stop() releases it then.
+    watcher._log_destroy_pending = False
+    browser._proxyhat_exit_watcher = watcher  # keep a reference
